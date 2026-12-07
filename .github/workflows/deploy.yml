@@ -378,6 +378,12 @@ jobs:
           fi
 
           CFG="/tmp/${CONTAINER_NAME}.yaml"
+          KEY="/tmp/${CONTAINER_NAME}.key"
+
+          # fips no longer reads node.identity.nsec from its config: the key
+          # lives alone in fips.key beside fips.yaml (mode 0600), and
+          # node.identity.persistent: true makes the daemon load it.
+          ( umask 077; printf '%s\n' "$NSEC_VALUE" > "$KEY" )
 
           # Bind UDP/TCP to the public IP (not 0.0.0.0) so fips can publish a
           # concrete reachable endpoint in its Nostr advert. Requires the
@@ -385,7 +391,7 @@ jobs:
           {
             echo "node:"
             echo "  identity:"
-            echo "    nsec: \"${NSEC_VALUE}\""
+            echo "    persistent: true"
             echo "  limits:"
             echo "    max_peers: 256"
             echo "  discovery:"
@@ -432,8 +438,8 @@ jobs:
             done
           fi
 
-          echo "Generated ${CONTAINER_NAME} config (nsec redacted):"
-          grep -v "nsec:" "$CFG"
+          echo "Generated ${CONTAINER_NAME} config:"
+          cat "$CFG"
 
       - name: Copy files to remote server
         run: |
@@ -441,6 +447,9 @@ jobs:
             "${DEPLOY_USER}@${DEPLOY_HOST}:/tmp/fips-node-${IMAGE_TAG}.tar.gz"
           scp "/tmp/${CONTAINER_NAME}.yaml" \
             "${DEPLOY_USER}@${DEPLOY_HOST}:/tmp/${CONTAINER_NAME}.yaml"
+          scp -p "/tmp/${CONTAINER_NAME}.key" \
+            "${DEPLOY_USER}@${DEPLOY_HOST}:/tmp/${CONTAINER_NAME}.key"
+          rm -f "/tmp/${CONTAINER_NAME}.key"
 
       - name: Deploy on remote server
         run: |
@@ -455,6 +464,7 @@ jobs:
           CONFIG_DIR="/etc/fips"
           TARBALL="/tmp/fips-node-${IMAGE_TAG}.tar.gz"
           CONFIG_SRC="/tmp/${CONTAINER_NAME}.yaml"
+          KEY_SRC="/tmp/${CONTAINER_NAME}.key"
 
           echo "--- [$CONTAINER_NAME] Stopping existing container (if any)..."
           sudo docker stop "$CONTAINER_NAME" 2>/dev/null || true
@@ -471,6 +481,10 @@ jobs:
           sudo mkdir -p "$CONFIG_DIR"
           sudo cp "$CONFIG_SRC" "$CONFIG_DIR/${CONTAINER_NAME}.yaml"
           sudo rm -f "$CONFIG_SRC"
+          # Key stays root:root 0600 on the host (fips warns on a key file
+          # that group/others can read), bind-mounted read-only.
+          sudo install -m 0600 -o root -g root "$KEY_SRC" "$CONFIG_DIR/${CONTAINER_NAME}.key"
+          sudo rm -f "$KEY_SRC"
 
           echo "--- Starting container..."
           # --network host: required so the container can bind directly to
@@ -489,6 +503,7 @@ jobs:
             --device /dev/net/tun:/dev/net/tun
             --network host
             -v "$CONFIG_DIR/${CONTAINER_NAME}.yaml:/etc/fips/fips.yaml:ro"
+            -v "$CONFIG_DIR/${CONTAINER_NAME}.key:/etc/fips/fips.key:ro"
           )
           if [ "$ENTRYPOINT_MODE" = "fips-only" ]; then
             # next runs alongside master under --network host: skip the image's
