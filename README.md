@@ -115,4 +115,3 @@ Generate a node keypair with:
 python3 deploy/gen-keys.py <mesh-name> <node-name>
 ```
 (from the [fips](https://github.com/fips-network/fips) repository)
-
